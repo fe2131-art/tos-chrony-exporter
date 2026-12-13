@@ -1,0 +1,222 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Chrony Exporter v0.16.0 is a Prometheus
+    # exporter for the Chrony NTP daemon: it
+    # asks a chronyd you supply for its
+    # tracking, sources and sourcestats
+    # monitoring data and serves the result
+    # as Prometheus metrics at /metrics for
+    # a Prometheus server you supply. It
+    # contains no chronyd and no Prometheus
+    # server, and it does not discipline
+    # this NAS clock. Packaged from the
+    # upstream author's own Docker Hub image
+    # superque/chrony-exporter:v0.16.0,
+    # version-pinned for amd64 and arm64
+    # (verified from the Docker Hub and
+    # registry APIs), not latest. One
+    # container, no database. Licence:
+    # Apache-2.0 (upstream LICENSE bundled
+    # verbatim as upstream-LICENSE.txt);
+    # the Chrony and Prometheus names
+    # belong to their owners and are not
+    # used to endorse this package.
+    image: superque/chrony-exporter:v0.16.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The TOS data folder is mounted at
+    # /data. On first start the wrapper
+    # below seeds a commented template
+    # chrony-exporter.conf into it with
+    # mode 600 and never overwrites it
+    # afterwards. Edit that file with the
+    # NAS file manager: remove the leading
+    # '#' from CHRONY_ADDRESS and set it to
+    # the host:port of your chronyd command
+    # port (UDP 323 unless you changed
+    # cmdport), then restart the app. The
+    # wrapper reads only CHRONY_ADDRESS and
+    # CHRONY_TIMEOUT_SECONDS from that
+    # file, validates them, and passes them
+    # as command line flags; the file is
+    # never executed as shell code. No
+    # chronyd address or credential is
+    # packaged or generated (the chrony
+    # command protocol used here has no
+    # password; access is controlled by
+    # chronyd itself). By default chronyd
+    # listens for command packets only on
+    # its own loopback interface and
+    # accepts them only from localhost, so
+    # on the chronyd host you must add
+    # bindcmdaddress and a cmdallow rule
+    # for this NAS (or its container
+    # network) and open UDP 323 in that
+    # host firewall, restricted to trusted
+    # hosts; only read-only monitoring
+    # commands are accepted over the
+    # network. The unix command socket
+    # mode is not supported in this package
+    # (it would need the host socket and
+    # root or chrony-user access), so the
+    # serverstats, clients, authdata and
+    # ntpdata collectors, which need that
+    # socket or are not accepted over UDP,
+    # stay disabled, and reverse DNS
+    # lookups are disabled too. Until a
+    # chronyd is configured and reachable
+    # the exporter still starts: the
+    # landing page answers and /metrics
+    # reports chrony_up 0 after the query
+    # timeout. Privacy: the only stored
+    # data is chrony-exporter.conf in the
+    # app data folder; anyone who can read
+    # that folder can read it, so protect
+    # and back it up. Deleting the folder
+    # deletes the configuration (disclosed
+    # in all 26 languages).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # HTTP port only (9123 inside the
+    # container): point your Prometheus
+    # scrape job at
+    # http://<NAS>:19006/metrics.
+    # Authentication: NONE in this package
+    # (upstream can enable TLS and basic
+    # auth through a web config file, which
+    # is not configured here): anyone who
+    # can reach the port can read every
+    # exported metric, which reveals your
+    # NTP sources and clock offsets, over
+    # plain HTTP. Keep this port on a
+    # trusted LAN only, never expose it to
+    # the internet or forward it through
+    # your router, and use a VPN if
+    # Prometheus runs elsewhere. Only this
+    # one host port is published; the
+    # exporter connects out by UDP to the
+    # chronyd command port you configured.
+    ports:
+      - "19006:9123"
+    # Third-party API disclosure: on each
+    # Prometheus scrape the exporter sends
+    # read-only chrony monitoring requests
+    # by UDP to the chronyd address you
+    # configured in chrony-exporter.conf
+    # and reads the replies; if you
+    # configured a hostname instead of an
+    # IP address, that name is resolved
+    # through your configured DNS resolver.
+    # It contacts no other service, sends
+    # no analytics or telemetry, and makes
+    # no version checks. This is disclosed
+    # in the .lang in all 26 languages.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - HOME=/data
+    # Runs as the unprivileged user
+    # 65534:65534 (nobody) from the start;
+    # no root phase. That matches the
+    # upstream image's own USER nobody: the
+    # exporter only reads its
+    # world-readable program files, writes
+    # only the seeded template in the app
+    # data folder, sends UDP queries and
+    # listens on the unprivileged port
+    # 9123, so no root operation is
+    # needed. No privileged mode, host
+    # networking, devices or docker socket
+    # are needed.
+    user: "65534:65534"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data 2>/dev/null || true
+        if [ ! -f /data/chrony-exporter.conf ]; then
+          umask 077
+          cat > /data/chrony-exporter.conf <<'EOF' || echo "warning: could not seed chrony-exporter.conf in the app data folder"
+        # Chrony Exporter configuration. Remove the leading '#'
+        # from CHRONY_ADDRESS, set it to the host:port of your
+        # chronyd command port (UDP 323 unless cmdport was
+        # changed), save, then restart the app. Example:
+        #
+        # CHRONY_ADDRESS=192.168.1.10:323
+        #
+        # On the chronyd host, command packets are accepted
+        # only from localhost by default: add bindcmdaddress
+        # and a cmdallow rule for this NAS in chrony.conf and
+        # open UDP 323 in that host firewall, restricted to
+        # trusted hosts. Optional query timeout (1-30):
+        # CHRONY_TIMEOUT_SECONDS=5
+        EOF
+          chmod 600 /data/chrony-exporter.conf 2>/dev/null || true
+          umask 022
+        fi
+        addr='[::1]:323'
+        timeout=5
+        if [ -r /data/chrony-exporter.conf ]; then
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+              CHRONY_ADDRESS=*)
+                value=$(printf %s "${line#CHRONY_ADDRESS=}" | tr -d ' \t\r')
+                case "$value" in
+                  unix://*)
+                    echo "ignoring unix socket CHRONY_ADDRESS: not supported in this package"
+                    ;;
+                  ''|*[!A-Za-z0-9._:\[\]-]*)
+                    echo "ignoring invalid CHRONY_ADDRESS in chrony-exporter.conf"
+                    ;;
+                  *:*)
+                    addr=$value
+                    ;;
+                  *)
+                    echo "ignoring CHRONY_ADDRESS without a port in chrony-exporter.conf"
+                    ;;
+                esac
+                ;;
+              CHRONY_TIMEOUT_SECONDS=*)
+                value=$(printf %s "${line#CHRONY_TIMEOUT_SECONDS=}" | tr -d ' \t\r')
+                case "$value" in
+                  ''|*[!0-9]*)
+                    echo "ignoring invalid CHRONY_TIMEOUT_SECONDS in chrony-exporter.conf"
+                    ;;
+                  *)
+                    if [ "$value" -ge 1 ] && [ "$value" -le 30 ]; then
+                      timeout=$value
+                    else
+                      echo "ignoring out-of-range CHRONY_TIMEOUT_SECONDS in chrony-exporter.conf"
+                    fi
+                    ;;
+                esac
+                ;;
+            esac
+          done < /data/chrony-exporter.conf
+        fi
+        exec /bin/chrony_exporter --chrony.address="$addr" --chrony.timeout="${timeout}s" --collector.tracking --collector.sources --collector.sourcestats --no-collector.dns-lookups --web.listen-address=:9123
+    healthcheck:
+      # Real probe with the image's busybox
+      # wget: GET the landing page, which
+      # the exporter serves itself. The
+      # proxy variables are unset first
+      # because busybox wget honours them.
+      # /metrics is deliberately not probed:
+      # with no chronyd configured yet a
+      # scrape waits for the chrony query
+      # timeout and reports chrony_up 0,
+      # which is the intended signal, not a
+      # container failure.
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; wget -q -O /dev/null http://127.0.0.1:9123/ || exit 1"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+x-app-meta:
+  web:
+    port: 19006
+    protocol: http
